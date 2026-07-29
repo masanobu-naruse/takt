@@ -14,7 +14,6 @@ import {
 } from './resource-resolver.js';
 import { isWorkflowParamReference, type WorkflowParamReference } from './workflowCallableParamRef.js';
 import { assertNoParamReferences, validateReturnRules } from './workflowCallableRuleValidation.js';
-import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
 
 type RawWorkflowConfig = z.output<typeof WorkflowConfigRawSchema>;
 type RawWorkflowStep = RawWorkflowConfig['steps'][number];
@@ -181,22 +180,21 @@ function resolveExpandedParamValue(
   expectedKind: WorkflowFacetKind,
   params: NonNullable<RawWorkflowConfig['subworkflow']>['params'] | undefined,
   resolvedArgs: Record<string, WorkflowCallArgValue>,
-  errorPath: readonly PropertyKey[],
 ): WorkflowCallArgValue {
   const definition = params?.[paramRef.$param];
   if (!definition) {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" references undeclared param "${paramRef.$param}" in ${fieldName}`), errorPath);
+    throw new Error(`Step "${stepName}" references undeclared param "${paramRef.$param}" in ${fieldName}`);
   }
   if (!expectedTypes.includes(definition.type)) {
     const expectedTypeLabel = expectedTypes.join(' or ');
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" expects ${fieldName} to use ${expectedTypeLabel} param "${paramRef.$param}"`), errorPath);
+    throw new Error(`Step "${stepName}" expects ${fieldName} to use ${expectedTypeLabel} param "${paramRef.$param}"`);
   }
   if (definition.facet_kind !== expectedKind) {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" expects ${fieldName} to use ${expectedKind} param "${paramRef.$param}"`), errorPath);
+    throw new Error(`Step "${stepName}" expects ${fieldName} to use ${expectedKind} param "${paramRef.$param}"`);
   }
   const value = resolvedArgs[paramRef.$param];
   if (value === undefined) {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" requires workflow_call arg "${paramRef.$param}" for ${fieldName}`), errorPath);
+    throw new Error(`Step "${stepName}" requires workflow_call arg "${paramRef.$param}" for ${fieldName}`);
   }
   return value;
 }
@@ -207,18 +205,17 @@ function resolveExpandedWorkflowCallArgValue(
   paramRef: WorkflowParamReference,
   params: NonNullable<RawWorkflowConfig['subworkflow']>['params'] | undefined,
   resolvedArgs: Record<string, WorkflowCallArgValue>,
-  errorPath: readonly PropertyKey[],
 ): WorkflowCallArgValue {
   const definition = params?.[paramRef.$param];
   if (!definition) {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" references undeclared param "${paramRef.$param}" in args.${argName}`), errorPath);
+    throw new Error(`Step "${stepName}" references undeclared param "${paramRef.$param}" in args.${argName}`);
   }
   if (definition.type !== 'facet_ref' && definition.type !== 'facet_ref[]') {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" expects args.${argName} to use facet_ref or facet_ref[] param "${paramRef.$param}"`), errorPath);
+    throw new Error(`Step "${stepName}" expects args.${argName} to use facet_ref or facet_ref[] param "${paramRef.$param}"`);
   }
   const value = resolvedArgs[paramRef.$param];
   if (value === undefined) {
-    throw withWorkflowStepErrorPath(new Error(`Step "${stepName}" requires workflow_call arg "${paramRef.$param}" for args.${argName}`), errorPath);
+    throw new Error(`Step "${stepName}" requires workflow_call arg "${paramRef.$param}" for args.${argName}`);
   }
   return value;
 }
@@ -227,7 +224,6 @@ function expandWorkflowCallArgs(
   step: RawWorkflowStep,
   params: NonNullable<RawWorkflowConfig['subworkflow']>['params'] | undefined,
   resolvedArgs: Record<string, WorkflowCallArgValue>,
-  stepPath: readonly PropertyKey[],
 ): RawWorkflowStep['args'] {
   if (!step.args) {
     return undefined;
@@ -236,7 +232,7 @@ function expandWorkflowCallArgs(
   const expandedArgs: Record<string, WorkflowCallArgValue> = {};
   for (const [argName, value] of Object.entries(step.args)) {
     expandedArgs[argName] = isWorkflowParamReference(value)
-      ? resolveExpandedWorkflowCallArgValue(step.name, argName, value, params, resolvedArgs, [...stepPath, 'args', argName])
+      ? resolveExpandedWorkflowCallArgValue(step.name, argName, value, params, resolvedArgs)
       : value;
   }
   return expandedArgs;
@@ -246,7 +242,6 @@ function expandStepFields(
   step: RawWorkflowStep,
   params: NonNullable<RawWorkflowConfig['subworkflow']>['params'] | undefined,
   resolvedArgs: Record<string, WorkflowCallArgValue>,
-  stepPath: readonly PropertyKey[],
 ): RawWorkflowStep {
   const expandedStep: RawWorkflowStep = structuredClone(step);
 
@@ -259,7 +254,6 @@ function expandStepFields(
       'policy',
       params,
       resolvedArgs,
-      [...stepPath, 'policy'],
     ) as RawWorkflowStep['policy'];
   }
 
@@ -272,7 +266,6 @@ function expandStepFields(
       'knowledge',
       params,
       resolvedArgs,
-      [...stepPath, 'knowledge'],
     ) as RawWorkflowStep['knowledge'];
   }
 
@@ -285,12 +278,11 @@ function expandStepFields(
       'instruction',
       params,
       resolvedArgs,
-      [...stepPath, 'instruction'],
     ) as RawWorkflowStep['instruction'];
   }
 
   if (expandedStep.output_contracts?.report) {
-    expandedStep.output_contracts.report = expandedStep.output_contracts.report.map((report, index) => {
+    expandedStep.output_contracts.report = expandedStep.output_contracts.report.map((report) => {
       if (!isWorkflowParamReference(report.format)) {
         return report;
       }
@@ -304,17 +296,16 @@ function expandStepFields(
           'report_format',
           params,
           resolvedArgs,
-          [...stepPath, 'output_contracts', 'report', index, 'format'],
         ) as string,
       };
     });
   }
 
-  expandedStep.args = expandWorkflowCallArgs(step, params, resolvedArgs, stepPath);
+  expandedStep.args = expandWorkflowCallArgs(step, params, resolvedArgs);
 
   if (expandedStep.parallel) {
-    expandedStep.parallel = expandedStep.parallel.map((substep, index) =>
-      expandStepFields(substep as RawWorkflowStep, params, resolvedArgs, [...stepPath, 'parallel', index]),
+    expandedStep.parallel = expandedStep.parallel.map((substep) =>
+      expandStepFields(substep as RawWorkflowStep, params, resolvedArgs),
     ) as RawWorkflowStep['parallel'];
   }
 
@@ -343,6 +334,6 @@ export function expandCallableSubworkflowRaw(
     options.argPolicy,
   );
   const expanded: RawWorkflowConfig = structuredClone(raw);
-  expanded.steps = expanded.steps.map((step, index) => expandStepFields(step, params, resolvedArgs, ['steps', index]));
+  expanded.steps = expanded.steps.map((step) => expandStepFields(step, params, resolvedArgs));
   return WorkflowConfigRawSchema.parse(expanded);
 }

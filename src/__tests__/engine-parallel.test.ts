@@ -63,10 +63,10 @@ function normalizeWorkflowConfigWithCommandGateOptIn(raw: unknown, workflowDir: 
     undefined,
     undefined,
     undefined,
-    {
-      callableArgMode: 'runtime',
-      workflowCommandGatesPolicy: { customScripts: true },
-    },
+    undefined,
+    undefined,
+    'runtime',
+    { customScripts: true },
   );
 }
 

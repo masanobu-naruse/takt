@@ -11,7 +11,7 @@ import type {
   WorkflowStep,
   WorkflowSubworkflowConfig,
 } from '../../../core/models/index.js';
-import { hasFindingsReference, parseWorkflowRuleCondition } from '../../../core/models/workflow-rule-condition.js';
+import { hasFindingsReference } from '../../../core/models/workflow-rule-condition.js';
 import {
   FINDING_CONFLICT_ADJUDICATION_PERSONA,
   workflowWiresFindingConflictAdjudication,
@@ -37,13 +37,6 @@ import {
   type WorkflowCallArgResolutionPolicy,
 } from './workflowCallableArgResolver.js';
 import { prepareCallableSubworkflowDiscoveryArgs } from './workflowCallableDiscoveryArgs.js';
-import {
-  annotateWorkflowFragmentError,
-  parseWorkflowRaw,
-  registerWorkflowFragmentErrorSource,
-} from './workflowRawParser.js';
-import type { WorkflowTrustInfo } from './workflowTrustSource.js';
-import { withWorkflowConfigErrorPath as withWorkflowStepErrorPath } from '../../../core/workflow/workflow-config-error.js';
 
 function normalizeSubworkflowConfig(
   raw: ReturnType<typeof WorkflowConfigRawSchema.parse>['subworkflow'],
@@ -191,7 +184,7 @@ function resolveFindingConflictAdjudicator(
 }
 
 function validateFindingsRulesRequireContract(
-  steps: ReturnType<typeof WorkflowConfigRawSchema.parse>['steps'],
+  steps: readonly WorkflowStep[],
   loopMonitors: readonly LoopMonitorConfig[] | undefined,
   findingContract: FindingContractConfig | undefined,
   requiresInheritedFindingContract: boolean,
@@ -200,26 +193,20 @@ function validateFindingsRulesRequireContract(
     return;
   }
 
-  for (const [stepIndex, step] of steps.entries()) {
-    for (const [ruleIndex, rule] of (step.rules ?? []).entries()) {
-      if (!hasFindingsReference(parseWorkflowRuleCondition(rule.condition))) {
+  for (const step of steps) {
+    for (const rule of step.rules ?? []) {
+      if (!hasFindingsReference(rule.condition)) {
         continue;
       }
-      throw withWorkflowStepErrorPath(
-        new Error(`Configuration error: step "${step.name}" uses findings.* rule but finding_contract is not configured`),
-        ['steps', stepIndex, 'rules', ruleIndex],
-      );
+      throw new Error(`Configuration error: step "${step.name}" uses findings.* rule but finding_contract is not configured`);
     }
-    for (const [subStepIndex, subStep] of (step.parallel ?? []).entries()) {
-      for (const [ruleIndex, rule] of (subStep.rules ?? []).entries()) {
-        if (!hasFindingsReference(parseWorkflowRuleCondition(rule.condition))) {
+    for (const subStep of step.parallel ?? []) {
+      for (const rule of subStep.rules ?? []) {
+        if (!hasFindingsReference(rule.condition)) {
           continue;
         }
-        throw withWorkflowStepErrorPath(
-          new Error(
-            `Configuration error: parallel sub-step "${subStep.name}" in step "${step.name}" uses findings.* rule but finding_contract is not configured`,
-          ),
-          ['steps', stepIndex, 'parallel', subStepIndex, 'rules', ruleIndex],
+        throw new Error(
+          `Configuration error: parallel sub-step "${subStep.name}" in step "${step.name}" uses findings.* rule but finding_contract is not configured`,
         );
       }
     }
@@ -235,15 +222,6 @@ function validateFindingsRulesRequireContract(
   }
 }
 
-interface NormalizeWorkflowConfigOptions {
-  callableArgs?: Record<string, string | string[]>,
-  callableArgPolicy?: WorkflowCallArgResolutionPolicy,
-  callableArgMode?: 'runtime' | 'discovery',
-  workflowCommandGatesPolicy?: WorkflowCommandGatesConfig,
-  workflowPath?: string,
-  workflowTrustInfo?: WorkflowTrustInfo,
-}
-
 export function normalizeWorkflowConfig(
   raw: unknown,
   workflowDir: string,
@@ -253,22 +231,12 @@ export function normalizeWorkflowConfig(
   workflowRuntimePreparePolicy?: WorkflowRuntimePrepareConfig,
   workflowArpeggioPolicy?: WorkflowArpeggioConfig,
   workflowMcpServersPolicy?: WorkflowMcpServersConfig,
-  options: NormalizeWorkflowConfigOptions = {},
+  callableArgs?: Record<string, string | string[]>,
+  callableArgPolicy?: WorkflowCallArgResolutionPolicy,
+  callableArgMode: 'runtime' | 'discovery' = 'runtime',
+  workflowCommandGatesPolicy?: WorkflowCommandGatesConfig,
 ): WorkflowConfig {
-  const {
-    callableArgs,
-    callableArgPolicy,
-    callableArgMode = 'runtime',
-    workflowCommandGatesPolicy,
-    workflowPath,
-    workflowTrustInfo,
-  } = options;
-  const parsedRaw = parseWorkflowRaw(raw, {
-    context,
-    workflowPath: workflowPath ?? workflowDir,
-    trustInfo: workflowTrustInfo,
-  });
-  try {
+  const parsedRaw = WorkflowConfigRawSchema.parse(raw);
   if (
     parsedRaw.finding_contract !== undefined
     && parsedRaw.subworkflow?.requires_finding_contract === true
@@ -315,13 +283,12 @@ export function normalizeWorkflowConfig(
     workflowDir,
     context,
   );
-  const steps: WorkflowStep[] = parsed.steps.map((step, index) =>
+  const steps: WorkflowStep[] = parsed.steps.map((step) =>
     normalizeStepFromRaw(
       step,
       workflowDir,
       sections,
       parsed.schemas,
-      ['steps', index],
       normalizedWorkflowProvider.provider,
       normalizedWorkflowProvider.model,
       normalizedWorkflowProvider.modelSpecified,
@@ -341,14 +308,14 @@ export function normalizeWorkflowConfig(
   const loopMonitors = normalizeLoopMonitors(parsed.loop_monitors, workflowDir, sections, context);
   const findingContract = normalizeFindingContractConfig(parsed.finding_contract, workflowDir, sections, context);
   validateFindingsRulesRequireContract(
-    parsed.steps,
+    steps,
     loopMonitors,
     findingContract,
     parsed.subworkflow?.requires_finding_contract === true,
   );
   resolveFindingConflictAdjudicator(findingContract, steps, loopMonitors, workflowDir, sections, context);
 
-  const config: WorkflowConfig = {
+  return {
     name: parsed.name,
     description: parsed.description,
     subworkflow: normalizeSubworkflowConfig(parsed.subworkflow),
@@ -371,13 +338,4 @@ export function normalizeWorkflowConfig(
     loopMonitors,
     interactiveMode: parsed.interactive_mode,
   };
-  registerWorkflowFragmentErrorSource(config, parsedRaw, workflowPath ?? workflowDir);
-  return config;
-  } catch (error) {
-    throw annotateWorkflowFragmentError(
-      error,
-      parsedRaw,
-      workflowPath ?? workflowDir,
-    );
-  }
 }

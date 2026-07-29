@@ -15,8 +15,6 @@ quality-gates/logs/
 # Facets and pieces (version-controlled)
 !workflows/
 !workflows/**
-!steps/
-!steps/**
 !facets/
 !facets/personas/
 !facets/personas/**

@@ -12,14 +12,11 @@ import {
   getProjectWorkflowsDir,
   getGlobalProviderOptionsDir,
   getProjectProviderOptionsDir,
-  getGlobalStepsDir,
-  getProjectStepsDir,
 } from '../../infra/config/paths.js';
 import { getWorkflowCategoriesPath } from '../../infra/config/global/index.js';
 import { findScopeReferences, shouldRemoveOwnerDir } from '../../features/repertoire/remove.js';
 import { confirm } from '../../shared/prompt/index.js';
 import { info, success } from '../../shared/ui/index.js';
-import { sanitizeTerminalText } from '../../shared/utils/text.js';
 
 function isPathInsideDirectory(path: string, directory: string): boolean {
   const relativePath = relative(directory, path);
@@ -58,20 +55,16 @@ export async function repertoireRemoveCommand(scope: string): Promise<void> {
   const refs = findScopeReferences(scope, {
     workflowDirs: [getGlobalWorkflowsDir(), getProjectWorkflowsDir(process.cwd())],
     providerOptionsDirs: [getGlobalProviderOptionsDir(), getProjectProviderOptionsDir(process.cwd())],
-    stepsDirs: [getGlobalStepsDir(), getProjectStepsDir(process.cwd())],
     categoriesFiles: [getWorkflowCategoriesPath(process.cwd())],
   });
   if (refs.length > 0) {
-    info(`⚠ 以下のファイルが ${sanitizeTerminalText(scope)} を参照しています:`);
+    info(`⚠ 以下のファイルが ${scope} を参照しています:`);
     for (const ref of refs) {
-      info(`  ${sanitizeTerminalText(ref.filePath)}`);
+      info(`  ${ref.filePath}`);
     }
   }
 
-  const ownerDir = join(repertoireDir, `@${owner}`);
-  const removeOwnerDir = shouldRemoveOwnerDir(ownerDir, repo);
-
-  const confirmed = await confirm(`${sanitizeTerminalText(scope)} を削除しますか？`, false);
+  const confirmed = await confirm(`${scope} を削除しますか？`, false);
   if (!confirmed) {
     info('キャンセルしました');
     return;
@@ -80,9 +73,10 @@ export async function repertoireRemoveCommand(scope: string): Promise<void> {
   assertPackageDirInsideRepertoire(packageDir, repertoireDir, scope);
   rmSync(packageDir, { recursive: true, force: true });
 
-  if (removeOwnerDir) {
+  const ownerDir = join(repertoireDir, `@${owner}`);
+  if (shouldRemoveOwnerDir(ownerDir, repo)) {
     rmSync(ownerDir, { recursive: true, force: true });
   }
 
-  success(`${sanitizeTerminalText(scope)} を削除しました`);
+  success(`${scope} を削除しました`);
 }

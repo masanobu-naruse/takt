@@ -1,154 +1,85 @@
-/** Helpers for scanning scoped repertoire references before package removal. */
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+/**
+ * Repertoire package removal helpers.
+ *
+ * Provides:
+ * - findScopeReferences: scan YAML files for @scope references (for pre-removal warning)
+ * - shouldRemoveOwnerDir: determine if the @owner directory should be deleted
+ */
+
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { isPathInside } from '../../shared/utils/pathBoundary.js';
-import { isStepFragmentExtension } from './file-filter.js';
+import { createLogger } from '../../shared/utils/debug.js';
 
-function isNotFoundError(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
-}
-
-function readDirectoryForReferenceScan(dir: string): string[] {
-  try {
-    return readdirSync(dir);
-  } catch (error) {
-    throw new Error(`Failed to read directory while scanning references: ${dir}`, { cause: error });
-  }
-}
-
-function resolveDirectoryForReferenceScan(dir: string): string {
-  try {
-    return realpathSync(dir);
-  } catch (error) {
-    throw new Error(`Failed to resolve directory while scanning references: ${dir}`, { cause: error });
-  }
-}
-
-function resolveStepDirectoryForReferenceScan(dir: string): string {
-  try {
-    return realpathSync(dir);
-  } catch (error) {
-    throw new Error(`Failed to resolve steps directory while scanning references: ${dir}`, { cause: error });
-  }
-}
-
-function resolveStepFileForReferenceScan(filePath: string): string {
-  try {
-    return realpathSync(filePath);
-  } catch (error) {
-    throw new Error(`Failed to resolve step fragment while scanning references: ${filePath}`, { cause: error });
-  }
-}
+const log = createLogger('repertoire-remove');
 
 export interface ScopeReference {
   /** Absolute path to the file containing the @scope reference. */
   filePath: string;
 }
 
-function scanYamlFilesInDir(
-  dir: string,
-  scope: string,
-  results: ScopeReference[],
-  visitedDirectories = new Set<string>(),
-): void {
-  let directoryStats: ReturnType<typeof statSync>;
-  try {
-    directoryStats = statSync(dir);
-  } catch (err) {
-    if (isNotFoundError(err)) return;
-    throw new Error(`Failed to inspect directory while scanning references: ${dir}`, { cause: err });
-  }
-  if (!directoryStats.isDirectory()) return;
-  const realDir = resolveDirectoryForReferenceScan(dir);
-  if (visitedDirectories.has(realDir)) return;
-  visitedDirectories.add(realDir);
+/**
+ * Recursively scan a directory for YAML files containing the given @scope substring.
+ */
+function scanYamlFilesInDir(dir: string, scope: string, results: ScopeReference[]): void {
+  if (!existsSync(dir)) return;
 
-  for (const entry of readDirectoryForReferenceScan(dir)) {
+  for (const entry of readdirSync(dir)) {
     const filePath = join(dir, entry);
     let stats: ReturnType<typeof statSync>;
     try {
       stats = statSync(filePath);
     } catch (err) {
-      throw new Error(`Failed to inspect YAML file while scanning references: ${filePath}`, { cause: err });
-    }
-
-    if (stats.isDirectory()) {
-      scanYamlFilesInDir(filePath, scope, results, visitedDirectories);
+      log.debug('Failed to stat file', { filePath, err });
       continue;
     }
 
-    if (!isStepFragmentExtension(entry)) continue;
+    if (stats.isDirectory()) {
+      scanYamlFilesInDir(filePath, scope, results);
+      continue;
+    }
 
-    addScopeReferenceIfPresent(filePath, scope, results, false);
-  }
-}
+    if (!entry.endsWith('.yaml') && !entry.endsWith('.yml')) continue;
 
-/** Scans direct step fragment files while rejecting links that escape the steps root. */
-function scanStepFragmentFilesInDir(dir: string, scope: string, results: ScopeReference[]): void {
-  let directoryStats: ReturnType<typeof statSync>;
-  try {
-    directoryStats = statSync(dir);
-  } catch (err) {
-    if (isNotFoundError(err)) return;
-    throw new Error(`Failed to inspect steps directory while scanning references: ${dir}`, { cause: err });
-  }
-  if (!directoryStats.isDirectory()) return;
-  const realDir = resolveStepDirectoryForReferenceScan(dir);
-
-  for (const entry of readDirectoryForReferenceScan(dir)) {
-    if (!isStepFragmentExtension(entry)) continue;
-
-    const filePath = join(dir, entry);
-    let stats: ReturnType<typeof lstatSync>;
+    let content: string;
     try {
-      stats = lstatSync(filePath);
+      content = readFileSync(filePath, 'utf-8');
     } catch (err) {
-      throw new Error(`Failed to inspect step fragment while scanning references: ${filePath}`, { cause: err });
-    }
-    if (!stats.isFile() && !stats.isSymbolicLink()) continue;
-    if (stats.isSymbolicLink()) {
-      const realFilePath = resolveStepFileForReferenceScan(filePath);
-      if (!isPathInside(realDir, realFilePath)) continue;
+      log.debug('Failed to read file', { filePath, err });
+      continue;
     }
 
-    addScopeReferenceIfPresent(filePath, scope, results, false);
+    if (content.includes(scope)) {
+      results.push({ filePath });
+    }
   }
 }
 
-function addScopeReferenceIfPresent(
-  filePath: string,
-  scope: string,
-  results: ScopeReference[],
-  allowNotFound: boolean,
-): void {
-  let content: string;
-  try {
-    content = readFileSync(filePath, 'utf-8');
-  } catch (err) {
-    if (allowNotFound && isNotFoundError(err)) return;
-    throw new Error(`Failed to read YAML file while scanning references: ${filePath}`, { cause: err });
-  }
-  if (containsScopeReference(content, scope)) {
-    results.push({ filePath });
-  }
-}
-
-function containsScopeReference(content: string, scope: string): boolean {
-  const escapedScope = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`${escapedScope}(?=/|$|[^A-Za-z0-9._-])`, 'm').test(content);
-}
-
+/**
+ * Configuration for scope reference scanning.
+ *
+ * Separates the two kinds of scan targets to enable precise control over
+ * which paths are scanned, avoiding unintended paths from root-based derivation.
+ */
 export interface ScanConfig {
-  /** Directories to recursively scan for workflow YAML files containing the scope substring. */
+  /** Directories to recursively scan for YAML files containing the scope substring. */
   workflowDirs: string[];
   /** Directories to recursively scan for provider_options YAML files containing the scope substring. */
   providerOptionsDirs: string[];
-  /** Directories containing direct YAML step fragments to scan for the scope substring. */
-  stepsDirs: string[];
   /** Individual YAML files to check for the scope substring (e.g. workflow-categories.yaml). */
   categoriesFiles: string[];
 }
 
+/**
+ * Find all files that reference a given @scope package.
+ *
+ * Scans the 3 spec-defined locations:
+ * 1. workflowDirs entries recursively (e.g. ~/.takt/workflows, .takt/workflows)
+ * 2. providerOptionsDirs entries recursively (e.g. ~/.takt/provider-options, .takt/provider-options)
+ * 3. categoriesFiles entries individually (e.g. ~/.takt/preferences/workflow-categories.yaml)
+ *
+ * @param scope  - e.g. "@nrslib/takt-fullstack"
+ * @param config - explicit scan targets (workflowDirs + providerOptionsDirs + categoriesFiles)
+ */
 export function findScopeReferences(scope: string, config: ScanConfig): ScopeReference[] {
   const results: ScopeReference[] = [];
   const scannedDirs = new Set<string>();
@@ -167,15 +98,16 @@ export function findScopeReferences(scope: string, config: ScanConfig): ScopeRef
     }
   }
 
-  for (const dir of config.stepsDirs) {
-    if (!scannedDirs.has(dir)) {
-      scanStepFragmentFilesInDir(dir, scope, results);
-      scannedDirs.add(dir);
-    }
-  }
-
   for (const filePath of config.categoriesFiles) {
-    addScopeReferenceIfPresent(filePath, scope, results, true);
+    if (!existsSync(filePath)) continue;
+    try {
+      const content = readFileSync(filePath, 'utf-8');
+      if (content.includes(scope)) {
+        results.push({ filePath });
+      }
+    } catch (err) {
+      log.debug('Failed to read categories file', { filePath, err });
+    }
   }
 
   return results;
@@ -193,14 +125,14 @@ export function findScopeReferences(scope: string, config: ScanConfig): ScopeRef
 export function shouldRemoveOwnerDir(ownerDir: string, repoBeingRemoved: string): boolean {
   if (!existsSync(ownerDir)) return false;
 
-  const remaining = readDirectoryForReferenceScan(ownerDir).filter((entry) => {
+  const remaining = readdirSync(ownerDir).filter((entry) => {
     if (entry === repoBeingRemoved) return false;
     const entryPath = join(ownerDir, entry);
     try {
       return statSync(entryPath).isDirectory();
-    } catch (error) {
-      if (isNotFoundError(error)) return false;
-      throw new Error(`Failed to inspect owner directory entry while scanning references: ${entryPath}`, { cause: error });
+    } catch (err) {
+      log.debug('Failed to stat entry', { entryPath, err });
+      return false;
     }
   });
 
